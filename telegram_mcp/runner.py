@@ -432,6 +432,9 @@ async def _main() -> None:
                     asyncio.create_task(_periodic_connection_check(label, cl, connection_interval))
                 )
 
+        from telegram_mcp.tools.groups import start_invite_tracker
+        start_invite_tracker()
+
         await _serve(transport)
     except Exception as e:
         print(f"Error starting client: {e}", file=sys.stderr)
