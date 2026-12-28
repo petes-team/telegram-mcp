@@ -1959,7 +1959,10 @@ def _upload_to_spaces(path: str, key: str) -> None:
     )
     content_type = mimetypes.guess_type(path)[0] or "application/octet-stream"
     s3.upload_file(
-        path, os.environ["SPACES_BUCKET"], key, ExtraArgs={"ContentType": content_type}
+        path,
+        os.environ["SPACES_BUCKET"],
+        key,
+        ExtraArgs={"ContentType": content_type, "ACL": "public-read"},
     )
 
 
@@ -2019,7 +2022,12 @@ async def save_media_to_spaces(
                 return staged.error
             key = f"{folder}/{name}{staged.path.suffix}"
             await asyncio.to_thread(_upload_to_spaces, str(staged.path), key)
-            return f"Uploaded to {key} ({staged.size_bytes} bytes)"
+            from urllib.parse import quote
+
+            bucket = os.environ["SPACES_BUCKET"]
+            region = os.environ["SPACES_REGION"]
+            url = f"https://{bucket}.{region}.digitaloceanspaces.com/{quote(key)}"
+            return f"Uploaded ({staged.size_bytes} bytes): {url}"
     except Exception as e:
         return log_and_format_error(
             "save_media_to_spaces", e, chat_id=chat_id, message_id=message_id
