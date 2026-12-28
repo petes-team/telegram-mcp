@@ -1939,3 +1939,88 @@ async def upload_file_body(request: Request) -> Response:
         raise
     os.replace(partial, target)
     return JSONResponse({"file_path": str(target), "size": size}, status_code=201)
+
+
+def _upload_to_spaces(path: str, key: str) -> None:
+    import boto3
+    from botocore.config import Config
+
+    region = os.environ["SPACES_REGION"]
+    s3 = boto3.client(
+        "s3",
+        region_name=region,
+        endpoint_url=f"https://{region}.digitaloceanspaces.com",
+        aws_access_key_id=os.environ["SPACES_ACCESS_KEY"],
+        aws_secret_access_key=os.environ["SPACES_SECRET_KEY"],
+        config=Config(
+            request_checksum_calculation="when_required",
+            response_checksum_validation="when_required",
+        ),
+    )
+    content_type = mimetypes.guess_type(path)[0] or "application/octet-stream"
+    s3.upload_file(
+        path, os.environ["SPACES_BUCKET"], key, ExtraArgs={"ContentType": content_type}
+    )
+
+
+@mcp.tool(
+    annotations=ToolAnnotations(
+        title="Save Media To Spaces", openWorldHint=True, destructiveHint=True
+    )
+)
+@with_account(readonly=False)
+@validate_id("chat_id")
+async def save_media_to_spaces(
+    chat_id: Union[int, str],
+    message_id: int,
+    folder: str,
+    ctx: Optional[Context] = None,
+    account: Optional[str] = None,
+) -> str:
+    """
+    Copy a Telegram photo or video straight to DigitalOcean Spaces.
+
+    Args:
+        chat_id: The chat ID or username.
+        message_id: The message ID containing the media.
+        folder: Existing Spaces folder, case-sensitive (e.g. "Bambi", "vela").
+    """
+    try:
+        folder = folder.strip("/ ")
+        if not folder:
+            return "A folder is required."
+        cl = get_client(account)
+        if is_chat_blocked(chat_id):
+            return "This chat is restricted."
+        entity = await resolve_entity(chat_id, cl)
+        if is_chat_blocked(chat_id, entity):
+            return "This chat is restricted."
+        msg = await cl.get_messages(entity, ids=message_id)
+        if not msg or not msg.media:
+            return "No media found in the specified message."
+        if (
+            getattr(entity, "noforwards", False)
+            or getattr(msg, "noforwards", False)
+            or (getattr(msg.media, "ttl_seconds", None) or 0) > 0
+        ):
+            return "Saving this media is restricted."
+
+        name = f"tg_{entity.id}_{message_id}"
+        async with _staged_download(
+            cl,
+            msg,
+            file_path=None,
+            default_name=f"{name}_{uuid4().hex}",
+            ctx=ctx,
+            tool_name="download_media",
+            subject=f"message {message_id}",
+        ) as staged:
+            if staged.error:
+                return staged.error
+            key = f"{folder}/{name}{staged.path.suffix}"
+            await asyncio.to_thread(_upload_to_spaces, str(staged.path), key)
+            return f"Uploaded to {key} ({staged.size_bytes} bytes)"
+    except Exception as e:
+        return log_and_format_error(
+            "save_media_to_spaces", e, chat_id=chat_id, message_id=message_id
+        )
